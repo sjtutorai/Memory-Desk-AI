@@ -1,0 +1,6 @@
+{
+  "name": "MemoryDesk AI",
+  "description": "Enterprise AI customer support platform powered by Hindsight persistent agent memory.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

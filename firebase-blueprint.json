@@ -1,0 +1,305 @@
+{
+  "schemaVersion": "3.0.0",
+  "project": "MemoryDesk AI",
+  "databaseId": "ai-studio-memorydeskai-64594929-1b6c-4151-9f82-b50bafc02ba2",
+  "entities": {
+    "users": {
+      "collection": "users",
+      "description": "Authenticated user account profiles across the 3 portals (super_admin, business, customer).",
+      "fields": {
+        "uid": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "displayName": { "type": "string", "required": true },
+        "portalType": { "type": "string", "enum": ["super_admin", "business", "customer"], "required": true },
+        "role": { "type": "string", "enum": ["super_admin", "platform_admin", "business_owner", "support_agent", "customer"], "required": true },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "businessId": { "type": "string" },
+        "department": { "type": "string" },
+        "phone": { "type": "string" },
+        "photoUrl": { "type": "string" },
+        "themePreference": { "type": "string", "enum": ["light", "dark", "system"] },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "platform_admins": {
+      "collection": "platform_admins",
+      "description": "Platform administrators provisioned and managed strictly by Super Admin.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "uid": { "type": "string" },
+        "email": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "role": { "type": "string", "enum": ["platform_admin", "super_admin"], "required": true },
+        "status": { "type": "string", "enum": ["active", "suspended", "invited"], "required": true },
+        "createdByUid": { "type": "string", "required": true },
+        "inviteDocId": { "type": "string" },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "businesses": {
+      "collection": "businesses",
+      "description": "Independent business workspaces subject to Super Admin approval.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "logoUrl": { "type": "string" },
+        "category": { "type": "string", "required": true },
+        "description": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "phone": { "type": "string", "required": true },
+        "website": { "type": "string" },
+        "address": { "type": "string", "required": true },
+        "country": { "type": "string", "required": true },
+        "city": { "type": "string", "required": true },
+        "state": { "type": "string", "required": true },
+        "ownerUid": { "type": "string", "required": true },
+        "ownerName": { "type": "string", "required": true },
+        "ownerEmail": { "type": "string", "required": true },
+        "ownerPhone": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "suspended", "rejected"], "required": true },
+        "rejectionReason": { "type": "string" },
+        "inviteCode": { "type": "string", "required": true },
+        "reviewedByUid": { "type": "string" },
+        "reviewedAt": { "type": "timestamp" },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "business_memberships": {
+      "collection": "business_memberships",
+      "description": "Authorized team memberships linking business owners and invited support agents to a businessId.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "uid": { "type": "string" },
+        "email": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "role": { "type": "string", "enum": ["business_owner", "support_agent"], "required": true },
+        "department": { "type": "string" },
+        "status": { "type": "string", "enum": ["active", "invited", "suspended"], "required": true },
+        "invitedByUid": { "type": "string" },
+        "inviteDocId": { "type": "string" },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "customer_connections": {
+      "collection": "customer_connections",
+      "description": "Explicit links connecting authenticated customers to approved businesses.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerUid": { "type": "string", "required": true },
+        "customerId": { "type": "string", "required": true },
+        "customerName": { "type": "string", "required": true },
+        "customerEmail": { "type": "string", "required": true },
+        "businessName": { "type": "string", "required": true },
+        "connectionType": { "type": "string", "enum": ["directory", "invite_code", "business_added"], "required": true },
+        "status": { "type": "string", "enum": ["active", "blocked"], "required": true },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "customers": {
+      "collection": "customers",
+      "description": "Per-business customer operational records bound to isolated Hindsight memory banks.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerUid": { "type": "string" },
+        "fullName": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "company": { "type": "string", "required": true },
+        "phone": { "type": "string" },
+        "accountTier": { "type": "string", "enum": ["Standard", "Growth", "Enterprise"], "required": true },
+        "status": { "type": "string", "enum": ["active", "at_risk", "inactive"] },
+        "hindsightBankId": { "type": "string", "pattern": "^customer_[a-zA-Z0-9_-]+$", "required": true },
+        "memoryConsent": { "type": "boolean", "required": true },
+        "ownerUid": { "type": "string", "required": true },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "conversations": {
+      "collection": "conversations",
+      "description": "Customer support conversation threads isolated by businessId and customerUid.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerId": { "type": "string", "required": true },
+        "customerUid": { "type": "string" },
+        "ownerUid": { "type": "string", "required": true },
+        "assignedToUid": { "type": "string" },
+        "title": { "type": "string", "required": true },
+        "channel": { "type": "string", "enum": ["Web Chat", "Email", "Portal", "API"], "required": true },
+        "status": { "type": "string", "enum": ["active", "pending_agent", "resolved", "archived"], "required": true },
+        "lastMessagePreview": { "type": "string" },
+        "lastMessageAt": { "type": "timestamp" },
+        "messageCount": { "type": "integer", "required": true },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "subcollections": {
+        "messages": {
+          "collection": "messages",
+          "fields": {
+            "id": { "type": "string", "required": true },
+            "conversationId": { "type": "string", "required": true },
+            "businessId": { "type": "string", "required": true },
+            "customerId": { "type": "string", "required": true },
+            "customerUid": { "type": "string" },
+            "senderType": { "type": "string", "enum": ["customer", "ai_agent", "human_agent", "system"], "required": true },
+            "senderUid": { "type": "string" },
+            "senderName": { "type": "string" },
+            "content": { "type": "string", "required": true },
+            "recalledMemoriesCount": { "type": "integer" },
+            "recalledMemories": { "type": "array" },
+            "retainedToHindsight": { "type": "boolean" },
+            "model": { "type": "string" },
+            "createdAt": { "type": "timestamp", "required": true }
+          }
+        }
+      }
+    },
+    "support_tickets": {
+      "collection": "support_tickets",
+      "description": "Support tickets isolated per businessId and visible strictly to authorized business staff or owning customer.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerId": { "type": "string", "required": true },
+        "customerUid": { "type": "string" },
+        "ownerUid": { "type": "string", "required": true },
+        "assignedToUid": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "title": { "type": "string", "required": true },
+        "description": { "type": "string", "required": true },
+        "category": { "type": "string", "required": true },
+        "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"], "required": true },
+        "status": { "type": "string", "enum": ["New", "Open", "In Progress", "Waiting for Customer", "Escalated", "Resolved", "Closed"], "required": true },
+        "createdByAi": { "type": "boolean" },
+        "internalNotes": { "type": "string" },
+        "dueDate": { "type": "string" },
+        "resolvedAt": { "type": "timestamp" },
+        "satisfactionRating": { "type": "integer" },
+        "satisfactionComment": { "type": "string" },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      },
+      "subcollections": {
+        "comments": {
+          "collection": "comments",
+          "fields": {
+            "id": { "type": "string", "required": true },
+            "businessId": { "type": "string", "required": true },
+            "ticketId": { "type": "string", "required": true },
+            "customerId": { "type": "string", "required": true },
+            "customerUid": { "type": "string" },
+            "authorUid": { "type": "string", "required": true },
+            "authorName": { "type": "string", "required": true },
+            "authorRole": { "type": "string", "required": true },
+            "visibility": { "type": "string", "enum": ["public", "internal"], "required": true },
+            "content": { "type": "string", "required": true },
+            "createdAt": { "type": "timestamp", "required": true }
+          }
+        }
+      }
+    },
+    "customer_notes": {
+      "collection": "customer_notes",
+      "description": "Internal business agent notes on customers (never readable by customers).",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerId": { "type": "string", "required": true },
+        "authorUid": { "type": "string", "required": true },
+        "authorName": { "type": "string", "required": true },
+        "content": { "type": "string", "required": true },
+        "category": { "type": "string", "enum": ["general", "preference", "escalation", "billing"], "required": true },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "followups": {
+      "collection": "followups",
+      "description": "Internal business follow-up reminders.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string", "required": true },
+        "customerId": { "type": "string", "required": true },
+        "ticketId": { "type": "string" },
+        "assignedToUid": { "type": "string", "required": true },
+        "createdByUid": { "type": "string", "required": true },
+        "title": { "type": "string", "required": true },
+        "notes": { "type": "string" },
+        "dueDate": { "type": "string", "required": true },
+        "status": { "type": "string", "enum": ["pending", "completed", "cancelled"], "required": true },
+        "createdByAi": { "type": "boolean" },
+        "createdAt": { "type": "timestamp", "required": true },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "notifications": {
+      "collection": "notifications",
+      "description": "Role-scoped operational alerts.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string" },
+        "recipientUid": { "type": "string", "required": true },
+        "title": { "type": "string", "required": true },
+        "body": { "type": "string", "required": true },
+        "severity": { "type": "string", "enum": ["info", "warning", "critical"], "required": true },
+        "linkRoute": { "type": "string" },
+        "read": { "type": "boolean", "required": true },
+        "createdAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "settings": {
+      "collection": "settings",
+      "description": "Platform configuration ('platform') and per-business workspace settings ('business_<id>').",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "ai_activity_logs": {
+      "collection": "ai_activity_logs",
+      "description": "Immutable Gemini & internal Hindsight telemetry per business.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string" },
+        "actorUid": { "type": "string", "required": true },
+        "customerId": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "ticketId": { "type": "string" },
+        "operationType": { "type": "string", "required": true },
+        "model": { "type": "string", "required": true },
+        "status": { "type": "string", "enum": ["success", "failed"], "required": true },
+        "latencyMs": { "type": "integer", "required": true },
+        "summary": { "type": "string", "required": true },
+        "toolName": { "type": "string" },
+        "errorMessage": { "type": "string" },
+        "createdAt": { "type": "timestamp", "required": true }
+      }
+    },
+    "audit_logs": {
+      "collection": "audit_logs",
+      "description": "Immutable platform and business audit records.",
+      "fields": {
+        "id": { "type": "string", "required": true },
+        "businessId": { "type": "string" },
+        "actorUid": { "type": "string", "required": true },
+        "actorEmail": { "type": "string", "required": true },
+        "action": { "type": "string", "required": true },
+        "resourceType": { "type": "string", "required": true },
+        "resourceId": { "type": "string", "required": true },
+        "summary": { "type": "string", "required": true },
+        "createdAt": { "type": "timestamp", "required": true }
+      }
+    }
+  }
+}

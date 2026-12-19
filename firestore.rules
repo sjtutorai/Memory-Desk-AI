@@ -1,0 +1,727 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Core Identity & Verification Helpers
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrapSuperAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email != null &&
+        request.auth.token.email.lower() == 'sjtutorai@gmail.com';
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrapSuperAdmin() ||
+        (isSignedIn() && userDocExists() && userDoc().role == 'super_admin' && userDoc().status != 'suspended');
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/platform_admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/platform_admins/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isPlatformOperator() {
+      return isSuperAdmin() || isPlatformAdmin();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254;
+    }
+
+    function businessExists(businessId) {
+      return isValidId(businessId) &&
+        exists(/databases/$(database)/documents/businesses/$(businessId));
+    }
+
+    function getBusiness(businessId) {
+      return get(/databases/$(database)/documents/businesses/$(businessId)).data;
+    }
+
+    function isApprovedBusiness(businessId) {
+      return businessExists(businessId) && getBusiness(businessId).status == 'approved';
+    }
+
+    function membershipDocPath(businessId, uid) {
+      return /databases/$(database)/documents/business_memberships/$(businessId + '_' + uid);
+    }
+
+    function isBusinessMember(businessId) {
+      return isSignedIn() &&
+        isValidId(businessId) &&
+        exists(membershipDocPath(businessId, request.auth.uid)) &&
+        get(membershipDocPath(businessId, request.auth.uid)).data.status == 'active';
+    }
+
+    function isApprovedBusinessMember(businessId) {
+      return isBusinessMember(businessId) && isApprovedBusiness(businessId);
+    }
+
+    function isBusinessOwner(businessId) {
+      return isBusinessMember(businessId) &&
+        get(membershipDocPath(businessId, request.auth.uid)).data.role == 'business_owner';
+    }
+
+    // 2. /users/{userId} — Strict Owner & Platform Operator Isolation
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isPlatformOperator();
+      allow list: if isPlatformOperator();
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && request.resource.data.keys().hasAll(['uid', 'email', 'displayName', 'portalType', 'role', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'portalType', 'role', 'status',
+          'businessId', 'department', 'phone', 'photoUrl', 'themePreference',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.uid == userId
+        && isValidEmail(request.resource.data.email)
+        && request.resource.data.email.lower() == request.auth.token.email.lower()
+        && request.resource.data.displayName is string
+        && request.resource.data.displayName.size() >= 1
+        && request.resource.data.displayName.size() <= 120
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (isBootstrapSuperAdmin() && request.resource.data.portalType == 'super_admin' && request.resource.data.role == 'super_admin')
+          || (isPlatformAdmin() && request.resource.data.portalType == 'super_admin' && request.resource.data.role == 'platform_admin')
+          || (request.resource.data.portalType == 'business' && request.resource.data.role in ['business_owner', 'support_agent'])
+          || (request.resource.data.portalType == 'customer' && request.resource.data.role == 'customer')
+        );
+
+      allow update: if (
+        (isBootstrapSuperAdmin()
+          && isOwner(userId)
+          && request.resource.data.uid == userId
+          && request.resource.data.email.lower() == request.auth.token.email.lower()
+          && request.resource.data.portalType == 'super_admin'
+          && request.resource.data.role == 'super_admin'
+          && request.resource.data.updatedAt == request.time)
+        || (isOwner(userId)
+          && request.resource.data.uid == resource.data.uid
+          && request.resource.data.email == resource.data.email
+          && (
+            ('portalType' in resource.data && request.resource.data.portalType == resource.data.portalType)
+            || (!('portalType' in resource.data) && request.resource.data.portalType in ['business', 'customer'])
+          )
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+          && request.resource.data.updatedAt == request.time
+          && (
+            request.resource.data.role == resource.data.role
+            || (request.resource.data.portalType == 'business' && request.resource.data.role in ['business_owner', 'support_agent'])
+            || (!('portalType' in resource.data) && request.resource.data.portalType == 'customer' && request.resource.data.role == 'customer')
+          ))
+        || (isPlatformOperator()
+          && resource.data.role != 'super_admin'
+          && request.resource.data.role != 'super_admin'
+          && request.resource.data.uid == resource.data.uid
+          && (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt)
+          && request.resource.data.updatedAt == request.time)
+      );
+
+      allow delete: if isSuperAdmin() && resource.data.role != 'super_admin';
+    }
+
+    // 3. /platform_admins/{adminId} — Super Admin Exclusive Management
+    match /platform_admins/{adminId} {
+      allow get: if isPlatformOperator()
+        || isOwner(adminId)
+        || (isSignedIn() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower());
+      allow list: if isPlatformOperator()
+        || (isSignedIn() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower());
+
+      allow create: if isValidId(adminId)
+        && request.resource.data.keys().hasAll(['id', 'email', 'name', 'role', 'status', 'createdByUid', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly([
+          'id', 'uid', 'email', 'name', 'role', 'status', 'createdByUid', 'inviteDocId', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == adminId
+        && isValidEmail(request.resource.data.email)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isOwner(adminId)
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.role == 'platform_admin'
+            && request.resource.data.status == 'active'
+            && request.resource.data.inviteDocId is string
+            && exists(/databases/$(database)/documents/platform_admins/$(request.resource.data.inviteDocId))
+            && get(/databases/$(database)/documents/platform_admins/$(request.resource.data.inviteDocId)).data.email.lower() == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/platform_admins/$(request.resource.data.inviteDocId)).data.status in ['invited', 'active']
+          )
+        );
+
+      allow update: if (
+        (isSuperAdmin()
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time)
+        || (
+          isSignedIn()
+          && resource.data.email is string
+          && resource.data.email.lower() == request.auth.token.email.lower()
+          && resource.data.status in ['invited', 'active']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'status', 'updatedAt'])
+          && request.resource.data.uid == request.auth.uid
+          && request.resource.data.status == 'active'
+          && request.resource.data.updatedAt == request.time
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 4. /businesses/{businessId} — Multi-Tenant Business Registry & Approval Gate
+    match /businesses/{businessId} {
+      allow get: if isPlatformOperator()
+        || (isSignedIn() && (resource.data.status == 'approved' || resource.data.ownerUid == request.auth.uid || isBusinessMember(businessId)));
+      allow list: if isPlatformOperator()
+        || (isSignedIn() && (resource.data.status == 'approved' || resource.data.ownerUid == request.auth.uid || isBusinessMember(businessId)));
+
+      allow create: if isSignedIn()
+        && isValidId(businessId)
+        && request.resource.data.keys().hasAll([
+          'id', 'name', 'category', 'description', 'email', 'phone',
+          'address', 'country', 'city', 'state',
+          'ownerUid', 'ownerName', 'ownerEmail', 'status', 'inviteCode',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'logoUrl', 'category', 'description', 'email', 'phone', 'website',
+          'address', 'country', 'city', 'state',
+          'ownerUid', 'ownerName', 'ownerEmail', 'ownerPhone',
+          'status', 'rejectionReason', 'inviteCode', 'reviewedByUid', 'reviewedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == businessId
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.status == 'pending_approval'
+        && request.resource.data.name is string && request.resource.data.name.size() >= 2 && request.resource.data.name.size() <= 120
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if (
+        (isPlatformOperator()
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && request.resource.data.status in ['pending_approval', 'approved', 'suspended', 'rejected'])
+        || (
+          (resource.data.ownerUid == request.auth.uid || isBusinessOwner(businessId))
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.status == resource.data.status
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['status', 'rejectionReason', 'reviewedByUid', 'reviewedAt', 'ownerUid'])
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 5. /business_memberships/{membershipId} — Business Owners & Invited Support Agents
+    match /business_memberships/{membershipId} {
+      allow get: if isPlatformOperator()
+        || (isSignedIn() && (
+          resource.data.uid == request.auth.uid
+          || (resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+          || isBusinessMember(resource.data.businessId)
+        ));
+      allow list: if isPlatformOperator()
+        || (isSignedIn() && (
+          resource.data.uid == request.auth.uid
+          || (resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+          || isBusinessMember(resource.data.businessId)
+        ));
+
+      allow create: if isSignedIn()
+        && isValidId(membershipId)
+        && request.resource.data.keys().hasAll([
+          'id', 'businessId', 'email', 'name', 'role', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'businessId', 'uid', 'email', 'name', 'role', 'department',
+          'status', 'invitedByUid', 'inviteDocId', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == membershipId
+        && isValidId(request.resource.data.businessId)
+        && isValidEmail(request.resource.data.email)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isPlatformOperator()
+          || (
+            // Business creator registering own business_owner membership
+            membershipId == (request.resource.data.businessId + '_' + request.auth.uid)
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.role == 'business_owner'
+            && request.resource.data.status == 'active'
+            && businessExists(request.resource.data.businessId)
+            && getBusiness(request.resource.data.businessId).ownerUid == request.auth.uid
+          )
+          || (
+            // Business owner inviting a support agent by email
+            isBusinessOwner(request.resource.data.businessId)
+            && request.resource.data.role == 'support_agent'
+            && request.resource.data.status == 'invited'
+          )
+          || (
+            // Invited support agent claiming their invite
+            membershipId == (request.resource.data.businessId + '_' + request.auth.uid)
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.role == 'support_agent'
+            && request.resource.data.status == 'active'
+            && request.resource.data.inviteDocId is string
+            && exists(/databases/$(database)/documents/business_memberships/$(request.resource.data.inviteDocId))
+            && get(/databases/$(database)/documents/business_memberships/$(request.resource.data.inviteDocId)).data.businessId == request.resource.data.businessId
+            && get(/databases/$(database)/documents/business_memberships/$(request.resource.data.inviteDocId)).data.email.lower() == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/business_memberships/$(request.resource.data.inviteDocId)).data.status == 'invited'
+          )
+        );
+
+      allow update: if isSignedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isPlatformOperator()
+          || isBusinessOwner(resource.data.businessId)
+          || (
+            resource.data.email is string
+            && resource.data.email.lower() == request.auth.token.email.lower()
+            && resource.data.status == 'invited'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid', 'status', 'updatedAt'])
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.status == 'active'
+          )
+        );
+
+      allow delete: if isPlatformOperator()
+        || isBusinessOwner(resource.data.businessId)
+        || (isSignedIn() && resource.data.email is string && resource.data.email.lower() == request.auth.token.email.lower() && resource.data.status == 'invited');
+    }
+
+    // 6. /customer_connections/{connectionId} — Customer <-> Business Connections
+    match /customer_connections/{connectionId} {
+      allow get: if isPlatformOperator()
+        || (isSignedIn() && (
+          (resource == null && connectionId.matches('^.+_' + request.auth.uid + '$'))
+          || (resource != null && (resource.data.customerUid == request.auth.uid || isBusinessMember(resource.data.businessId)))
+        ));
+      allow list: if isPlatformOperator()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isBusinessMember(resource.data.businessId);
+
+      allow create: if isSignedIn()
+        && isValidId(connectionId)
+        && request.resource.data.keys().hasAll([
+          'id', 'businessId', 'customerUid', 'customerId', 'customerName', 'customerEmail',
+          'businessName', 'connectionType', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'businessId', 'customerUid', 'customerId', 'customerName', 'customerEmail',
+          'businessName', 'connectionType', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == connectionId
+        && isApprovedBusiness(request.resource.data.businessId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.resource.data.customerUid == request.auth.uid && request.resource.data.status == 'active')
+          || isApprovedBusinessMember(request.resource.data.businessId)
+          || isPlatformOperator()
+        );
+
+      allow update: if isSignedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.customerUid == resource.data.customerUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          resource.data.customerUid == request.auth.uid
+          || isApprovedBusinessMember(resource.data.businessId)
+          || isPlatformOperator()
+        );
+
+      allow delete: if isPlatformOperator()
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid)
+        || isBusinessOwner(resource.data.businessId);
+    }
+
+    // 7. /customers/{customerId} — Per-Business Customer Directory & Hindsight Bank Scope
+    match /customers/{customerId} {
+      allow get: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow list: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && isValidId(customerId)
+        && request.resource.data.keys().hasAll([
+          'id', 'businessId', 'fullName', 'email', 'company', 'accountTier',
+          'hindsightBankId', 'memoryConsent', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'businessId', 'customerUid', 'fullName', 'email', 'company', 'phone',
+          'accountTier', 'status', 'hindsightBankId', 'memoryConsent', 'tags',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == customerId
+        && isValidId(request.resource.data.businessId)
+        && request.resource.data.hindsightBankId == ('customer_' + request.resource.data.businessId + '_' + customerId)
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(request.resource.data.businessId)
+          || (request.resource.data.customerUid == request.auth.uid && isApprovedBusiness(request.resource.data.businessId))
+          || isPlatformOperator()
+        );
+
+      allow update: if isSignedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.hindsightBankId == resource.data.hindsightBankId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(resource.data.businessId)
+          || (resource.data.customerUid == request.auth.uid && request.resource.data.customerUid == resource.data.customerUid)
+          || isPlatformOperator()
+        );
+
+      allow delete: if isPlatformOperator() || isBusinessOwner(resource.data.businessId);
+    }
+
+    // 8. /customer_notes/{noteId} — Internal Business Agent Notes ONLY
+    match /customer_notes/{noteId} {
+      allow get: if isPlatformOperator() || isBusinessMember(resource.data.businessId);
+      allow list: if isPlatformOperator() || isBusinessMember(resource.data.businessId);
+
+      allow create: if isApprovedBusinessMember(request.resource.data.businessId)
+        && isValidId(noteId)
+        && request.resource.data.keys().hasAll(['id', 'businessId', 'customerId', 'authorUid', 'authorName', 'content', 'category', 'createdAt', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['id', 'businessId', 'customerId', 'authorUid', 'authorName', 'content', 'category', 'createdAt', 'updatedAt'])
+        && request.resource.data.id == noteId
+        && request.resource.data.authorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+
+      allow update: if isApprovedBusinessMember(resource.data.businessId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+
+      allow delete: if isPlatformOperator()
+        || isBusinessOwner(resource.data.businessId)
+        || (isBusinessMember(resource.data.businessId) && resource.data.authorUid == request.auth.uid);
+    }
+
+    // 9. /conversations/{conversationId} + /messages/{messageId}
+    match /conversations/{conversationId} {
+      allow get: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow list: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && isValidId(conversationId)
+        && request.resource.data.keys().hasAll([
+          'id', 'businessId', 'customerId', 'ownerUid', 'title', 'channel', 'status', 'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'businessId', 'customerId', 'customerUid', 'ownerUid', 'assignedToUid',
+          'title', 'channel', 'status', 'lastMessagePreview', 'lastMessageAt',
+          'messageCount', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == conversationId
+        && request.resource.data.ownerUid == request.auth.uid
+        && isApprovedBusiness(request.resource.data.businessId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(request.resource.data.businessId)
+          || request.resource.data.customerUid == request.auth.uid
+          || isPlatformOperator()
+        );
+
+      allow update: if isSignedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.customerId == resource.data.customerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(resource.data.businessId)
+          || (resource.data.customerUid == request.auth.uid && request.resource.data.customerUid == resource.data.customerUid)
+          || isPlatformOperator()
+        );
+
+      allow delete: if isPlatformOperator() || isBusinessOwner(resource.data.businessId);
+
+      match /messages/{messageId} {
+        function parentConv() {
+          return get(/databases/$(database)/documents/conversations/$(conversationId)).data;
+        }
+        function parentConvExists() {
+          return exists(/databases/$(database)/documents/conversations/$(conversationId));
+        }
+
+        allow get: if isPlatformOperator()
+          || (parentConvExists() && (
+            isBusinessMember(parentConv().businessId)
+            || (isSignedIn() && parentConv().customerUid == request.auth.uid)
+          ));
+        allow list: if isPlatformOperator()
+          || (parentConvExists() && (
+            isBusinessMember(parentConv().businessId)
+            || (isSignedIn() && parentConv().customerUid == request.auth.uid)
+          ));
+
+        allow create: if isSignedIn()
+          && isValidId(messageId)
+          && parentConvExists()
+          && request.resource.data.keys().hasAll([
+            'id', 'conversationId', 'businessId', 'customerId', 'senderType', 'content', 'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'id', 'conversationId', 'businessId', 'customerId', 'customerUid',
+            'senderType', 'senderUid', 'senderName', 'content',
+            'recalledMemoriesCount', 'recalledMemories', 'retainedToHindsight', 'model', 'createdAt'
+          ])
+          && request.resource.data.id == messageId
+          && request.resource.data.conversationId == conversationId
+          && request.resource.data.businessId == parentConv().businessId
+          && request.resource.data.customerId == parentConv().customerId
+          && request.resource.data.createdAt == request.time
+          && (
+            isApprovedBusinessMember(parentConv().businessId)
+            || (parentConv().customerUid == request.auth.uid && request.resource.data.senderType == 'customer')
+            || isPlatformOperator()
+          );
+
+        allow update, delete: if false;
+      }
+    }
+
+    // 10. /support_tickets/{ticketId} + /comments/{commentId}
+    match /support_tickets/{ticketId} {
+      allow get: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+      allow list: if isPlatformOperator()
+        || isBusinessMember(resource.data.businessId)
+        || (isSignedIn() && resource.data.customerUid == request.auth.uid);
+
+      allow create: if isSignedIn()
+        && isValidId(ticketId)
+        && request.resource.data.keys().hasAll([
+          'id', 'businessId', 'customerId', 'ownerUid', 'title', 'description',
+          'category', 'priority', 'status', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'id', 'businessId', 'customerId', 'customerUid', 'ownerUid', 'assignedToUid',
+          'conversationId', 'title', 'description', 'category', 'priority', 'status',
+          'createdByAi', 'internalNotes', 'dueDate', 'resolvedAt',
+          'satisfactionRating', 'satisfactionComment', 'createdAt', 'updatedAt'
+        ])
+        && request.resource.data.id == ticketId
+        && request.resource.data.ownerUid == request.auth.uid
+        && isApprovedBusiness(request.resource.data.businessId)
+        && request.resource.data.status in ['New', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved', 'Closed']
+        && request.resource.data.priority in ['Low', 'Medium', 'High', 'Critical']
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(request.resource.data.businessId)
+          || (request.resource.data.customerUid == request.auth.uid && request.resource.data.status in ['New', 'Open'])
+          || isPlatformOperator()
+        );
+
+      allow update: if isSignedIn()
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.customerId == resource.data.customerId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isApprovedBusinessMember(resource.data.businessId)
+          || (
+            resource.data.customerUid == request.auth.uid
+            && resource.data.status in ['Resolved', 'Closed']
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['satisfactionRating', 'satisfactionComment', 'updatedAt'])
+          )
+          || isPlatformOperator()
+        );
+
+      allow delete: if isPlatformOperator() || isBusinessOwner(resource.data.businessId);
+
+      match /comments/{commentId} {
+        function parentTicket() {
+          return get(/databases/$(database)/documents/support_tickets/$(ticketId)).data;
+        }
+        function parentTicketExists() {
+          return exists(/databases/$(database)/documents/support_tickets/$(ticketId));
+        }
+
+        allow get: if isPlatformOperator()
+          || (parentTicketExists() && (
+            isBusinessMember(parentTicket().businessId)
+            || (isSignedIn() && parentTicket().customerUid == request.auth.uid && resource.data.visibility == 'public')
+          ));
+        allow list: if isPlatformOperator()
+          || (parentTicketExists() && (
+            isBusinessMember(parentTicket().businessId)
+            || (isSignedIn() && parentTicket().customerUid == request.auth.uid && resource.data.visibility == 'public')
+          ));
+
+        allow create: if isSignedIn()
+          && isValidId(commentId)
+          && parentTicketExists()
+          && request.resource.data.keys().hasAll([
+            'id', 'businessId', 'ticketId', 'customerId', 'authorUid',
+            'authorName', 'authorRole', 'visibility', 'content', 'createdAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'id', 'businessId', 'ticketId', 'customerId', 'customerUid',
+            'authorUid', 'authorName', 'authorRole', 'visibility', 'content', 'createdAt'
+          ])
+          && request.resource.data.id == commentId
+          && request.resource.data.ticketId == ticketId
+          && request.resource.data.businessId == parentTicket().businessId
+          && request.resource.data.customerId == parentTicket().customerId
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.visibility in ['public', 'internal']
+          && request.resource.data.createdAt == request.time
+          && (
+            isApprovedBusinessMember(parentTicket().businessId)
+            || (parentTicket().customerUid == request.auth.uid && request.resource.data.visibility == 'public')
+            || isPlatformOperator()
+          );
+
+        allow update, delete: if false;
+      }
+    }
+
+    // 11. /followups/{taskId} — Internal Business Agent Follow-ups
+    match /followups/{taskId} {
+      allow get: if isPlatformOperator() || isBusinessMember(resource.data.businessId);
+      allow list: if isPlatformOperator() || isBusinessMember(resource.data.businessId);
+      allow create: if isApprovedBusinessMember(request.resource.data.businessId)
+        && isValidId(taskId)
+        && request.resource.data.id == taskId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isApprovedBusinessMember(resource.data.businessId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.businessId == resource.data.businessId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isPlatformOperator() || isBusinessOwner(resource.data.businessId);
+    }
+
+    // 12. /notifications/{notificationId}
+    match /notifications/{notificationId} {
+      allow get: if isPlatformOperator()
+        || (isSignedIn() && resource.data.recipientUid == request.auth.uid)
+        || (resource.data.businessId is string && isBusinessMember(resource.data.businessId) && resource.data.recipientUid == '');
+      allow list: if isPlatformOperator()
+        || (isSignedIn() && resource.data.recipientUid == request.auth.uid)
+        || (resource.data.businessId is string && isBusinessMember(resource.data.businessId) && resource.data.recipientUid == '');
+      allow create: if isSignedIn()
+        && isValidId(notificationId)
+        && request.resource.data.id == notificationId
+        && request.resource.data.read == false
+        && request.resource.data.createdAt == request.time;
+      allow update: if isSignedIn()
+        && (resource.data.recipientUid == request.auth.uid || (resource.data.businessId is string && isBusinessMember(resource.data.businessId)) || isPlatformOperator())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow delete: if isPlatformOperator() || (isSignedIn() && resource.data.recipientUid == request.auth.uid);
+    }
+
+    // 13. /settings/{settingId}
+    match /settings/{settingId} {
+      allow get: if isSignedIn() && (
+        settingId == 'platform'
+        || isPlatformOperator()
+        || resource == null
+        || (resource.data.businessId is string && isBusinessMember(resource.data.businessId))
+      );
+      allow list: if isPlatformOperator();
+
+      allow create, update: if isSignedIn()
+        && isValidId(settingId)
+        && request.resource.data.id == settingId
+        && request.resource.data.updatedAt == request.time
+        && (
+          (settingId == 'platform' && isPlatformOperator())
+          || (
+            settingId != 'platform'
+            && request.resource.data.businessId is string
+            && settingId == ('business_' + request.resource.data.businessId)
+            && (isBusinessOwner(request.resource.data.businessId) || isPlatformOperator())
+          )
+        );
+
+      allow delete: if isSuperAdmin();
+    }
+
+    // 14. Immutable Audit & AI Logs
+    match /ai_activity_logs/{logId} {
+      allow get: if isPlatformOperator() || (resource.data.businessId is string && isBusinessMember(resource.data.businessId));
+      allow list: if isPlatformOperator() || (resource.data.businessId is string && isBusinessMember(resource.data.businessId));
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && request.resource.data.id == logId
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isPlatformOperator() || (resource.data.businessId is string && isBusinessMember(resource.data.businessId));
+      allow list: if isPlatformOperator() || (resource.data.businessId is string && isBusinessMember(resource.data.businessId));
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && request.resource.data.id == logId
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 15. Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
